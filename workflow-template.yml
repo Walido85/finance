@@ -1,0 +1,77 @@
+name: Update Tunisia Financial Feed
+
+on:
+  schedule:
+    # Every 15 minutes during Tunis Stock Exchange trading hours (Mon-Fri 08:00-14:00 UTC = 09:00-15:00 Tunis)
+    - cron: '*/15 8-14 * * 1-5'
+    # Every 2 hours off-hours and weekends (FX bureaus, BCT indicators, gold/oil)
+    - cron: '0 0,2,4,6,16,18,20,22 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: finance-data-update
+  cancel-in-progress: false
+
+jobs:
+  scrape-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install --no-cache-dir -r requirements.txt
+
+      - name: Fetch previous data branch snapshot (for rolling 365-day history & fallback)
+        run: |
+          mkdir -p data
+          if git ls-remote --exit-code --heads origin data >/dev/null 2>&1; then
+            git fetch origin data --depth=1
+            git show origin/data:finance.json > data/finance.json 2>/dev/null || true
+          fi
+
+      - name: Run Tunisia Financial Scraper
+        env:
+          FINANCE_OUTPUT_PATH: data/finance.json
+        run: python3 scraper.py
+
+      - name: Validate JSON output
+        run: |
+          python3 -c "
+          import json
+          d = json.load(open('data/finance.json', encoding='utf-8'))
+          assert d['diagnostics']['stock_count'] >= 40, 'Too few stocks'
+          assert d['indices']['tunindex']['value'] > 0, 'Missing TUNINDEX'
+          assert len(d['exchange']['bct_interbank']) >= 10, 'Missing BCT rates'
+          print('Validated OK:', d['diagnostics'])
+          "
+
+      - name: Publish finance.json to data branch
+        run: |
+          git config user.name "twensa-finance-bot"
+          git config user.email "bot@twensa.net"
+          mkdir -p /tmp/data-branch
+          cp data/finance.json /tmp/data-branch/finance.json
+          if git ls-remote --exit-code --heads origin data >/dev/null 2>&1; then
+            git checkout -B data origin/data
+          else
+            git checkout --orphan data
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+          cp /tmp/data-branch/finance.json finance.json
+          git add finance.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(data): update Tunisia financial feed $(date -u +'%Y-%m-%d %H:%M UTC')"
+            git push origin data
+          else
+            echo "No data changes to commit."
+          fi
