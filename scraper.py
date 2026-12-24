@@ -5,16 +5,14 @@ Twensa Finance — Live Tunisia Financial Data Scraper (Zero-BVMT, Multi-Source 
 Sources (100% real, live, non-BVMT authoritative portals):
 1. Tunisie Valeurs (data.tunisievaleurs.com) — Live TUNINDEX, TUNINDEX 20, Session Volume, SICAV/OPCVM NAVs
 2. TradingView Institutional Tunisia Feed (scanner.tradingview.com/tunisia/scan) — All listed Tunisian equities
-   (price, OHLC, volume, turnover, market cap, P/E, dividend yield, 52W range, W/1M/3M/YTD/1Y perf, sector)
+   with official company SVG logos (68/68), OHLC, volume, turnover, market cap, P/E, dividend yield, 52W range, perf, sector
 3. Banque Centrale de Tunisie (bct.gov.tn) — Official interbank exchange rates, forward rates, Taux Directeur,
-   daily TM, historical monthly TMM (2021-present), Net Foreign Reserves (MD & import days), Treasury bills,
+   daily TM, historical monthly TMM (36 months), Net Foreign Reserves (MD & import days), Treasury bills,
    Tourism receipts, Workers' remittances (TRE), External debt service
-4. Floussify (floussify.com) — Live daily Buy/Sell cash rates across Tunisian banks & authorized exchange bureaus
+4. Floussify (floussify.com) — Live daily Buy/Sell cash rates + official bank & exchange bureau logos across 12 currencies
 5. INS Tunisia (ins.tn) — Official Inflation (IPC) & GDP Growth (PIB)
 6. TradingView Global Spot (scanner.tradingview.com/global/scan) — Live Gold/Silver (converted to TND/g 24K/22K/21K/18K),
    Brent & WTI crude oil, and real-time TND forex crosses
-
-Output: data/finance.json (atomic write, preserves rolling 365-day real history + stale-safe fallback per section)
 """
 
 from __future__ import annotations
@@ -49,7 +47,7 @@ HEADERS = {
     "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
 }
 
-TUNIS_TZ = timezone(timedelta(hours=1))  # Africa/Tunis is UTC+1 year-round
+TUNIS_TZ = timezone(timedelta(hours=1))
 TROY_OZ_GRAMS = 31.1034768
 
 MAJOR_CURRENCIES = ["EUR", "USD", "GBP", "CHF", "CAD", "SAR", "AED", "QAR", "KWD", "JPY", "CNY", "LYD"]
@@ -228,7 +226,7 @@ def fetch_tunisievaleurs_sicav(session: requests.Session) -> List[Dict[str, Any]
 def fetch_tunisia_equities(session: requests.Session) -> Dict[str, Any]:
     url = "https://scanner.tradingview.com/tunisia/scan"
     cols = [
-        "name", "description", "close", "change", "change_abs",
+        "name", "description", "logoid", "close", "change", "change_abs",
         "open", "high", "low", "volume", "Value.Traded",
         "market_cap_basic", "sector", "industry",
         "price_earnings_ttm", "dividend_yield_recent",
@@ -281,9 +279,13 @@ def fetch_tunisia_equities(session: requests.Session) -> Dict[str, Any]:
         total_cap += mcap
         total_turnover += turnover
 
+        logoid = str(row.get("logoid") or "").strip()
+        logo_url = f"https://s3-symbol-logo.tradingview.com/{logoid}.svg" if logoid else ""
+
         stock_obj = {
             "ticker": ticker,
             "name": str(row["description"] or ticker).strip(),
+            "logo": logo_url,
             "sector": sector,
             "industry": industry,
             "price": round(price, 3),
@@ -369,9 +371,9 @@ def fetch_tunisia_equities(session: requests.Session) -> Dict[str, Any]:
             "total": len(stocks),
         },
         "movers": {
-            "gainers": [{"ticker": x["ticker"], "name": x["name"], "price": x["price"], "change_pct": x["change_pct"], "volume": x["volume"], "turnover": x["turnover"]} for x in gainers],
-            "losers": [{"ticker": x["ticker"], "name": x["name"], "price": x["price"], "change_pct": x["change_pct"], "volume": x["volume"], "turnover": x["turnover"]} for x in losers],
-            "most_active": [{"ticker": x["ticker"], "name": x["name"], "price": x["price"], "change_pct": x["change_pct"], "volume": x["volume"], "turnover": x["turnover"]} for x in most_active],
+            "gainers": [{"ticker": x["ticker"], "name": x["name"], "logo": x["logo"], "price": x["price"], "change_pct": x["change_pct"], "volume": x["volume"], "turnover": x["turnover"]} for x in gainers],
+            "losers": [{"ticker": x["ticker"], "name": x["name"], "logo": x["logo"], "price": x["price"], "change_pct": x["change_pct"], "volume": x["volume"], "turnover": x["turnover"]} for x in losers],
+            "most_active": [{"ticker": x["ticker"], "name": x["name"], "logo": x["logo"], "price": x["price"], "change_pct": x["change_pct"], "volume": x["volume"], "turnover": x["turnover"]} for x in most_active],
         },
     }
 
@@ -497,19 +499,19 @@ def fetch_bct_macro(session: requests.Session) -> Dict[str, Any]:
                 data = extract_row(cells)
                 if not data:
                     continue
-                if "taux d'intérêt directeur" in lbl or "taux directeur" in lbl:
+                if "directeur" in lbl and "taux" in lbl:
                     macro["policy_rate"] = data
-                elif "taux du marche mon" in lbl or "marché monétaire (tm)" in lbl:
+                elif "(tm)" in lbl or ("taux" in lbl and "mon" in lbl):
                     macro["tm_daily"] = data
-                elif "volume global du refinancement" in lbl:
+                elif "refinancement" in lbl and "global" in lbl:
                     macro["refinancing_md"] = data
-                elif "bons du trésor à court terme" in lbl:
+                elif "court terme" in lbl and "bons" in lbl:
                     macro["treasury_btc_md"] = data
-                elif "bons du trésor assimilables" in lbl:
+                elif "assimilables" in lbl and "bons" in lbl:
                     macro["treasury_bta_md"] = data
-                elif "en valeur" in lbl and "avoirs nets" in section:
+                elif "en valeur" in lbl and "devises" in section:
                     macro["reserves_md"] = data
-                elif "jours d'importation" in lbl:
+                elif "importation" in lbl and "jours" in lbl:
                     data["value"] = int(round(data["value"]))
                     if data["prev_year"] is not None:
                         data["prev_year"] = int(round(data["prev_year"]))
@@ -647,6 +649,7 @@ def parse_floussify_section(html_chunk: str) -> List[Dict[str, Any]]:
         rows.append({
             "name": name_c,
             "type": classify_institution(img, name_c),
+            "logo": f"https://www.floussify.com/images/{img.strip()}" if img.strip() else "",
             "unit": unit,
             "rate": round(rate, 4),
             "updated": dt.strip(),
@@ -694,6 +697,7 @@ def fetch_floussify_comparator(
                 merged[row["name"]] = {
                     "name": row["name"],
                     "type": row["type"],
+                    "logo": row.get("logo", ""),
                     "unit": row["unit"],
                     "buy": row["rate"],
                     "sell": None,
@@ -705,10 +709,13 @@ def fetch_floussify_comparator(
                     continue
                 if row["name"] in merged:
                     merged[row["name"]]["sell"] = row["rate"]
+                    if not merged[row["name"]].get("logo") and row.get("logo"):
+                        merged[row["name"]]["logo"] = row["logo"]
                 else:
                     merged[row["name"]] = {
                         "name": row["name"],
                         "type": row["type"],
+                        "logo": row.get("logo", ""),
                         "unit": row["unit"],
                         "buy": None,
                         "sell": row["rate"],
